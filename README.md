@@ -1,0 +1,129 @@
+# cfworker-strict
+
+Checks a JSON Schema the way [Ajv](https://github.com/ajv-validator/ajv) does
+in strict mode, without generating code.
+
+Ajv compiles a schema to JavaScript with `new Function`. A page whose Content
+Security Policy has no `'unsafe-eval'` cannot run that.
+[`@cfworker/json-schema`](https://github.com/cfworker/cfworker/tree/main/packages/json-schema)
+validates without code generation, but it accepts every schema: it has no
+strict mode. This package adds the schema checks of Ajv's strict mode on top
+of it, so an application can leave Ajv and still refuse the same schemas.
+
+It checks schemas only. To validate a value against a schema, use `Validator`
+of `@cfworker/json-schema`.
+
+## Install
+
+The package is not on npm yet. Build it from this repository:
+
+```sh
+npm ci
+npm run build
+npm pack
+```
+
+`@cfworker/json-schema` 4.1.8 or later is a peer dependency.
+
+## Use
+
+```ts
+import { checkSchemaStrict } from 'cfworker-strict';
+
+const error = checkSchemaStrict({
+  type: 'object',
+  properties: { name: { type: 'string' } },
+  required: ['name', 'age']
+});
+// {
+//   kind: 'strictRequired',
+//   message: 'strict mode: required property "age" is not defined at "#" (strictRequired)',
+//   path: '#/required'
+// }
+```
+
+Every check returns the first error, or `null` for a schema that passes.
+
+| Function                               | Same as in Ajv                                           |
+| -------------------------------------- | -------------------------------------------------------- |
+| `checkSchemaStrict(schema, options?)`  | `new Ajv2020({ strict: true }).compile(schema)` throws   |
+| `checkSchema(schema, options?)`        | `new Ajv2020({ strict: false }).compile(schema)` throws  |
+| `checkMetaSchema(schema)`              | `ajv.validateSchema(schema)` is false                    |
+| `assertSchemaStrict(schema, options?)` | Like `checkSchemaStrict`, but throws a `StrictModeError` |
+
+`StrictValidator` is a `Validator` whose constructor calls
+`assertSchemaStrict` first.
+
+Options:
+
+| Option            | Same as in Ajv                                                                                   |
+| ----------------- | ------------------------------------------------------------------------------------------------ |
+| `allowUnionTypes` | The option of the same name.                                                                     |
+| `keywords`        | `ajv.addKeyword`. `true` accepts any value; a type, or a list of types, is the `schemaType`.     |
+| `formats`         | `ajv.addFormat(name, true)`. The formats of `ajv-formats` are known without it: `strictFormats`. |
+
+An error has three fields:
+
+- `kind`: `schema`, `unknownKeyword`, `unknownFormat`, `ignoredKeyword`,
+  `strictTypes`, `strictRequired`, `strictTuples`, `strictSchema`, `ref` or
+  `compile`.
+- `message`: the message of the error that Ajv throws. For a schema that is
+  not valid against the meta-schema, Ajv lists every problem and this package
+  gives the first one.
+- `path`: where in the schema the error is, as a URI fragment JSON pointer
+  such as `#/properties/name`.
+
+## Limits
+
+- Draft 2020-12 only.
+- A reference must resolve within the schema. Nothing is fetched.
+- Of Ajv's options, only the three above. The strict mode switches
+  (`strictTypes`, `strictTuples`, `strictRequired` and the others) are all on,
+  and `allowMatchingProperties` is off.
+
+## How it stays compatible with Ajv
+
+Ajv is a development dependency of this repository and nothing more. It is
+not part of the built package.
+
+- `test/strict/cases.mjs` holds 441 schemas. Each one runs with three sets of
+  options.
+- `npm run fixtures` runs every one of them through Ajv 8.20.0 with
+  ajv-formats 3.0.1 and writes what Ajv says to `test/strict/fixtures.json`:
+  compiled with strict mode, compiled without it, and checked against the
+  meta-schema alone.
+- `npm test` compares the three checks with that record: the same schemas
+  pass, and a schema that fails gives the same message.
+- CI records the fixtures again on every pull request and fails if the file
+  in the repository is different.
+- The `ajv-latest` workflow runs every week. It records the fixtures with the
+  newest Ajv that is at least two weeks old and runs the tests against them.
+  A failure means that Ajv changed what it accepts.
+
+To follow a new Ajv version: raise `ajv` and `ajv-formats` in
+`package.json`, run `npm run fixtures`, and change `src/strict.ts` until
+`npm test` passes. To cover a new case, add the schema to
+`test/strict/cases.mjs` and record the fixtures again. Never edit
+`fixtures.json` by hand.
+
+`test/no-eval.spec.ts` replaces `eval` and the `Function` constructor with
+functions that throw, runs every check on every fixture schema, and expects
+that nothing calls them.
+
+## Development
+
+```sh
+npm ci
+npm run lint
+npm run typecheck
+npm test
+```
+
+`CFWORKER_SRC=<path to packages/json-schema/src/index.ts> npm test` runs the
+tests against a source checkout of `@cfworker/json-schema` instead of the
+installed release.
+
+## License
+
+MIT. See [LICENSE.md](LICENSE.md) and
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

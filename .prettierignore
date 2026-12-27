@@ -1,0 +1,3 @@
+dist
+test/strict/fixtures.json
+package-lock.json
