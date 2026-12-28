@@ -37,6 +37,7 @@ const error = checkSchemaStrict({
 });
 // {
 //   kind: 'strictRequired',
+//   detail: { rule: 'requiredNotDefined', property: 'age' },
 //   message: 'strict mode: required property "age" is not defined at "#" (strictRequired)',
 //   path: '#/required'
 // }
@@ -62,16 +63,60 @@ Options:
 | `keywords`        | `ajv.addKeyword`. `true` accepts any value; a type, or a list of types, is the `schemaType`.     |
 | `formats`         | `ajv.addFormat(name, true)`. The formats of `ajv-formats` are known without it: `strictFormats`. |
 
-An error has three fields:
+An error has four fields:
 
 - `kind`: `schema`, `unknownKeyword`, `unknownFormat`, `ignoredKeyword`,
   `strictTypes`, `strictRequired`, `strictTuples`, `strictSchema`, `ref` or
   `compile`.
+- `detail`: the same error as data, for an application that writes its own
+  message. See below.
 - `message`: the message of the error that Ajv throws. For a schema that is
   not valid against the meta-schema, Ajv lists every problem and this package
   gives the first one.
 - `path`: where in the schema the error is, as a URI fragment JSON pointer
   such as `#/properties/name`.
+
+### `detail`
+
+`detail.rule` says which rule the schema breaks. The other fields of `detail`
+are the values that Ajv's message names. `StrictDetail` is a union on `rule`,
+so a `switch` over it can be checked for completeness by TypeScript.
+
+| `rule`                        | `kind`                | Other fields          |
+| ----------------------------- | --------------------- | --------------------- |
+| `notASchema`                  | `schema`              |                       |
+| `metaSchema`                  | `schema`              |                       |
+| `unknownMetaSchema`           | `schema`              | `metaSchema`          |
+| `unknownKeyword`              | `unknownKeyword`      | `keyword`             |
+| `unknownFormat`               | `unknownFormat`       | `format`              |
+| `missingType`                 | `strictTypes`         | `keyword`, `types`    |
+| `typeNotAllowed`              | `strictTypes`         | `type`, `allowed`     |
+| `unionType`                   | `strictTypes`         | `types`               |
+| `requiredNotDefined`          | `strictRequired`      | `property`            |
+| `openTuple`                   | `strictTuples`        | `length`              |
+| `ignoredKeyword`              | `ignoredKeyword`      | `keyword`, `needs`    |
+| `containsAlwaysValid`         | `ignoredKeyword`      |                       |
+| `containsNeverValid`          | `strictSchema`        |                       |
+| `propertyMatchesPattern`      | `strictSchema`        | `property`, `pattern` |
+| `unresolvedReference`         | `ref`                 | `reference`           |
+| `ambiguousReference`          | `ref`                 | `reference`           |
+| `duplicateId`                 | `ref`                 | `id`                  |
+| `referenceCycle`              | `compile`             |                       |
+| `malformedUri`                | `compile`             |                       |
+| `invalidPattern`              | `compile`             | `pattern`             |
+| `invalidAnchor`               | `compile`             | `anchor`              |
+| `keywordValueType`            | `compile` or `schema` | `keyword`, `types`    |
+| `emptyEnum`                   | `compile`             |                       |
+| `unsupportedKeyword`          | `compile`             | `keyword`             |
+| `unsupportedDynamicReference` | `compile`             |                       |
+| `nullableWithoutType`         | `compile`             |                       |
+| `nullableContradictsType`     | `compile`             |                       |
+| `formatLimitWithoutFormat`    | `compile`             | `keyword`             |
+| `formatLimitWithoutOrder`     | `compile`             | `keyword`, `format`   |
+
+Ajv has no such field, so the fixtures do not cover it. `test/strict.spec.ts`
+has one schema for every rule, and checks that every error of the fixtures
+names a rule of the right kind.
 
 ## Limits
 
