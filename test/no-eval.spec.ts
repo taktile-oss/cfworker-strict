@@ -5,6 +5,7 @@ import {
   checkSchemaStrict,
   type StrictOptions
 } from '../src/index.js';
+import { expectedHere } from './strict/differences.js';
 import fixtures from './strict/fixtures.json' with { type: 'json' };
 
 const variants = fixtures.variants as { options: StrictOptions }[];
@@ -64,12 +65,13 @@ describe('no eval', () => {
         variants.forEach(({ options }, index) => {
           results.push({
             name: `${name}, strict, variant ${index}`,
-            expected: expected.expected[index]!.valid,
+            expected: expectedHere(name, expected.expected[index]!).valid,
             actual: checkSchemaStrict(schema, options) === null
           });
           results.push({
             name: `${name}, not strict, variant ${index}`,
-            expected: expected.expectedNonStrict[index]!.valid,
+            expected: expectedHere(name, expected.expectedNonStrict[index]!)
+              .valid,
             actual: checkSchema(schema, options) === null
           });
         });

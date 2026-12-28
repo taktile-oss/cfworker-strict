@@ -1108,6 +1108,31 @@ const order = {
     properties: { a: { $ref: '#/examples/0' } },
     examples: [string]
   }),
+  '$ref into enum that holds a schema': object({
+    properties: { a: { $ref: '#/$defs/e/enum/0' } },
+    $defs: { e: { enum: [string] } }
+  }),
+  '$ref into const that holds a schema': object({
+    properties: { a: { $ref: '#/$defs/e/const' } },
+    $defs: { e: { const: string } }
+  }),
+  '$ref into default': object({
+    properties: { a: { $ref: '#/default' } },
+    default: string
+  }),
+  '$ref to an empty $defs': object({
+    properties: { a: { $ref: '#/$defs' } },
+    $defs: {}
+  }),
+  '$ref into examples from a schema with its own $id': object({
+    properties: {
+      a: {
+        $id: 'https://example.com/a',
+        examples: [string],
+        not: { $ref: '#/examples/0' }
+      }
+    }
+  }),
   '$ref to an $id inside const': object({
     properties: { a: { $ref: 'https://example.com/x' } },
     $defs: { e: { const: { $id: 'https://example.com/x', type: 'string' } } }
