@@ -9,7 +9,10 @@ import {
   StrictModeError,
   StrictValidator,
   StrictOptions,
-  strictKeywords
+  strictKeywords,
+  type StrictDetail,
+  type StrictErrorKind,
+  type StrictRule
 } from '../src/index.js';
 import fixtures from './strict/fixtures.json' with { type: 'json' };
 
@@ -160,6 +163,7 @@ describe('a schema key with a lone surrogate', () => {
     };
     const expected = {
       kind: 'compile',
+      detail: { rule: 'malformedUri' },
       message: 'URI malformed',
       path: '#/properties/%ED%A0%80'
     };
@@ -212,6 +216,7 @@ describe('a reference that is not a URI reference', () => {
     for (const schema of [malformedRef, malformedTargetId]) {
       const expected = {
         kind: 'compile',
+        detail: { rule: 'malformedUri' },
         message: 'URI host is malformed.',
         path: '#/properties/score/$ref'
       };
@@ -364,6 +369,7 @@ describe('checkSchemaStrict', () => {
 
     expect(error).to.deep.equal({
       kind: 'strictTypes',
+      detail: { rule: 'missingType', keyword: 'minimum', types: ['number'] },
       message:
         'strict mode: missing type "number" for keyword "minimum" at "https://example.com/root#/$defs/a" (strictTypes)',
       path: '#/$defs/a/minimum'
@@ -373,6 +379,7 @@ describe('checkSchemaStrict', () => {
   it('rejects a schema that is null', () => {
     expect(checkSchemaStrict(null)).to.deep.equal({
       kind: 'schema',
+      detail: { rule: 'notASchema' },
       message: 'schema must be object or boolean',
       path: '#'
     });
@@ -433,6 +440,11 @@ describe('checkSchemaStrict', () => {
         checkSchemaStrict({ type: 'string', hidden: 'yes' }, options)
       ).to.deep.equal({
         kind: 'compile',
+        detail: {
+          rule: 'keywordValueType',
+          keyword: 'hidden',
+          types: ['boolean']
+        },
         message: 'hidden value must be ["boolean"]',
         path: '#/hidden'
       });
@@ -541,5 +553,237 @@ describe('StrictValidator', () => {
     const validator = new Validator(unknownKeyword, '2020-12');
 
     expect(validator.validate('a').valid).to.equal(true);
+  });
+});
+
+describe('detail', () => {
+  // One schema for every rule. The type makes a new rule a compile error
+  // until it has a row here.
+  const rules: Record<
+    StrictRule,
+    { kinds: StrictErrorKind[]; schema: unknown; detail: StrictDetail }
+  > = {
+    notASchema: {
+      kinds: ['schema'],
+      schema: 7,
+      detail: { rule: 'notASchema' }
+    },
+    metaSchema: {
+      kinds: ['schema'],
+      schema: { type: 'str' },
+      detail: { rule: 'metaSchema' }
+    },
+    unknownMetaSchema: {
+      kinds: ['schema'],
+      schema: { $schema: 'http://json-schema.org/draft-07/schema#' },
+      detail: {
+        rule: 'unknownMetaSchema',
+        metaSchema: 'http://json-schema.org/draft-07/schema#'
+      }
+    },
+    unknownKeyword: {
+      kinds: ['unknownKeyword'],
+      schema: { type: 'string', bad: 1 },
+      detail: { rule: 'unknownKeyword', keyword: 'bad' }
+    },
+    unknownFormat: {
+      kinds: ['unknownFormat'],
+      schema: { type: 'string', format: 'nope' },
+      detail: { rule: 'unknownFormat', format: 'nope' }
+    },
+    missingType: {
+      kinds: ['strictTypes'],
+      schema: { minLength: 1 },
+      detail: { rule: 'missingType', keyword: 'minLength', types: ['string'] }
+    },
+    typeNotAllowed: {
+      kinds: ['strictTypes'],
+      schema: { type: 'object', allOf: [{ type: 'string' }] },
+      detail: { rule: 'typeNotAllowed', type: 'string', allowed: ['object'] }
+    },
+    unionType: {
+      kinds: ['strictTypes'],
+      schema: { type: ['string', 'number'] },
+      detail: { rule: 'unionType', types: ['string', 'number'] }
+    },
+    requiredNotDefined: {
+      kinds: ['strictRequired'],
+      schema: { type: 'object', required: ['a'] },
+      detail: { rule: 'requiredNotDefined', property: 'a' }
+    },
+    openTuple: {
+      kinds: ['strictTuples'],
+      schema: { type: 'array', prefixItems: [{ type: 'string' }] },
+      detail: { rule: 'openTuple', length: 1 }
+    },
+    ignoredKeyword: {
+      kinds: ['ignoredKeyword'],
+      schema: { type: 'string', then: { minLength: 1 } },
+      detail: { rule: 'ignoredKeyword', keyword: 'then', needs: ['if'] }
+    },
+    containsAlwaysValid: {
+      kinds: ['ignoredKeyword'],
+      schema: { type: 'array', contains: { type: 'string' }, minContains: 0 },
+      detail: { rule: 'containsAlwaysValid' }
+    },
+    containsNeverValid: {
+      kinds: ['strictSchema'],
+      schema: {
+        type: 'array',
+        contains: { type: 'string' },
+        minContains: 2,
+        maxContains: 1
+      },
+      detail: { rule: 'containsNeverValid' }
+    },
+    propertyMatchesPattern: {
+      kinds: ['strictSchema'],
+      schema: {
+        type: 'object',
+        properties: { ab: { type: 'string' } },
+        patternProperties: { '^a': { type: 'string' } }
+      },
+      detail: { rule: 'propertyMatchesPattern', property: 'ab', pattern: '^a' }
+    },
+    unresolvedReference: {
+      kinds: ['ref'],
+      schema: { $ref: '#/$defs/missing' },
+      detail: { rule: 'unresolvedReference', reference: '#/$defs/missing' }
+    },
+    ambiguousReference: {
+      kinds: ['ref'],
+      schema: {
+        $defs: {
+          a: { $id: 'x', type: 'string' },
+          b: { $id: 'x', type: 'number' }
+        },
+        $ref: 'x'
+      },
+      detail: { rule: 'ambiguousReference', reference: 'x' }
+    },
+    duplicateId: {
+      kinds: ['ref'],
+      schema: {
+        $id: 'https://example.com/a',
+        $defs: { a: { $id: 'https://example.com/a', type: 'string' } }
+      },
+      detail: { rule: 'duplicateId', id: 'https://example.com/a' }
+    },
+    referenceCycle: {
+      kinds: ['compile'],
+      schema: {
+        $defs: { a: { $ref: '#/$defs/b' }, b: { $ref: '#/$defs/a' } },
+        $ref: '#/$defs/a'
+      },
+      detail: { rule: 'referenceCycle' }
+    },
+    malformedUri: {
+      kinds: ['compile'],
+      schema: { type: 'object', properties: { '\ud800': { type: 'string' } } },
+      detail: { rule: 'malformedUri' }
+    },
+    invalidPattern: {
+      kinds: ['compile'],
+      schema: { type: 'string', pattern: '(' },
+      detail: { rule: 'invalidPattern', pattern: '(' }
+    },
+    invalidAnchor: {
+      kinds: ['compile'],
+      schema: { $defs: { child: { $anchor: 'not valid' } } },
+      detail: { rule: 'invalidAnchor', anchor: 'not valid' }
+    },
+    keywordValueType: {
+      kinds: ['compile', 'schema'],
+      schema: { type: 'string', nullable: 1 },
+      detail: {
+        rule: 'keywordValueType',
+        keyword: 'nullable',
+        types: ['boolean']
+      }
+    },
+    emptyEnum: {
+      kinds: ['compile'],
+      schema: { enum: [] },
+      detail: { rule: 'emptyEnum' }
+    },
+    unsupportedKeyword: {
+      kinds: ['compile'],
+      schema: { id: 'a', type: 'string' },
+      detail: { rule: 'unsupportedKeyword', keyword: 'id' }
+    },
+    unsupportedDynamicReference: {
+      kinds: ['compile'],
+      schema: { $dynamicRef: 'other#a' },
+      detail: { rule: 'unsupportedDynamicReference' }
+    },
+    nullableWithoutType: {
+      kinds: ['compile'],
+      schema: { nullable: true },
+      detail: { rule: 'nullableWithoutType' }
+    },
+    nullableContradictsType: {
+      kinds: ['compile'],
+      schema: { type: ['string', 'null'], nullable: false },
+      detail: { rule: 'nullableContradictsType' }
+    },
+    formatLimitWithoutFormat: {
+      kinds: ['compile'],
+      schema: { type: 'string', formatMinimum: '2020-01-01' },
+      detail: { rule: 'formatLimitWithoutFormat', keyword: 'formatMinimum' }
+    },
+    formatLimitWithoutOrder: {
+      kinds: ['compile'],
+      schema: { type: 'string', format: 'email', formatMinimum: 'a' },
+      detail: {
+        rule: 'formatLimitWithoutOrder',
+        keyword: 'formatMinimum',
+        format: 'email'
+      }
+    }
+  };
+
+  for (const [rule, { kinds, schema, detail }] of Object.entries(rules)) {
+    it(`gives the values of ${rule}`, () => {
+      const error = checkSchemaStrict(schema);
+      expect(error?.detail).to.deep.equal(detail);
+      expect(kinds).to.include(error?.kind);
+    });
+  }
+
+  it('is on the error that assertSchemaStrict throws', () => {
+    try {
+      assertSchemaStrict({ type: 'string', bad: 1 });
+      expect.fail('did not throw');
+    } catch (error) {
+      expect(error).to.be.instanceOf(StrictModeError);
+      expect((error as StrictModeError).detail).to.deep.equal({
+        rule: 'unknownKeyword',
+        keyword: 'bad'
+      });
+    }
+  });
+
+  it('names a rule of the right kind for every error of the fixtures', () => {
+    const reached = new Set<string>();
+    for (const { name, schema } of cases) {
+      for (const { options } of variants) {
+        for (const error of [
+          checkSchemaStrict(schema, options),
+          checkSchema(schema, options),
+          checkMetaSchema(schema)
+        ]) {
+          if (!error) {
+            continue;
+          }
+          const row = rules[error.detail.rule];
+          expect(row, `${name}: ${error.detail.rule}`).not.to.equal(undefined);
+          expect(row.kinds, `${name}: ${error.detail.rule}`).to.include(
+            error.kind
+          );
+          reached.add(error.detail.rule);
+        }
+      }
+    }
+    expect([...reached].sort()).to.deep.equal(Object.keys(rules).sort());
   });
 });

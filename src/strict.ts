@@ -52,8 +52,72 @@ export type StrictErrorKind =
   /** A keyword is used in a way that cannot be evaluated. */
   | 'compile';
 
+/**
+ * What an error is about, as data: the rule that the schema breaks, and the
+ * values that the message names. For a caller that writes its own message.
+ * `rule` divides the errors more finely than {@link StrictErrorKind}.
+ */
+export type StrictDetail =
+  /** The schema is not an object or a boolean. */
+  | { rule: 'notASchema' }
+  /** The schema is not valid against the draft 2020-12 meta-schema. */
+  | { rule: 'metaSchema' }
+  /** `$schema` names another meta-schema. */
+  | { rule: 'unknownMetaSchema'; metaSchema: string }
+  | { rule: 'unknownKeyword'; keyword: string }
+  | { rule: 'unknownFormat'; format: string }
+  /** A keyword for data of `types`, in a schema that does not declare one. */
+  | { rule: 'missingType'; keyword: string; types: readonly string[] }
+  /** A `type` that an outer schema, which allows only `allowed`, excludes. */
+  | { rule: 'typeNotAllowed'; type: string; allowed: readonly string[] }
+  /** `type` lists several types, and `allowUnionTypes` is off. */
+  | { rule: 'unionType'; types: readonly string[] }
+  /** A required property that `properties` does not define. */
+  | { rule: 'requiredNotDefined'; property: string }
+  /** `prefixItems` of `length` items without the same `minItems` and limit. */
+  | { rule: 'openTuple'; length: number }
+  /** A keyword that has no effect without one of the keywords in `needs`. */
+  | { rule: 'ignoredKeyword'; keyword: string; needs: readonly string[] }
+  /** `minContains: 0` without `maxContains`: `contains` has no effect. */
+  | { rule: 'containsAlwaysValid' }
+  /** `minContains` is greater than `maxContains`. */
+  | { rule: 'containsNeverValid' }
+  /** A name in `properties` that a pattern of `patternProperties` matches. */
+  | { rule: 'propertyMatchesPattern'; property: string; pattern: string }
+  | { rule: 'unresolvedReference'; reference: string }
+  /** A reference, or an `$id`, that more than one schema answers to. */
+  | { rule: 'ambiguousReference'; reference: string }
+  /** The `$id` of the root schema is used again inside it. */
+  | { rule: 'duplicateId'; id: string }
+  /** References that lead back to where they started, with nothing between. */
+  | { rule: 'referenceCycle' }
+  /** A reference, an `$id` or a key that cannot be read as part of a URI. */
+  | { rule: 'malformedUri' }
+  /** A `pattern`, or a key of `patternProperties`, is not a regular expression. */
+  | { rule: 'invalidPattern'; pattern: string }
+  | { rule: 'invalidAnchor'; anchor: string }
+  /** The value of a keyword has none of the `types` the keyword takes. */
+  | { rule: 'keywordValueType'; keyword: string; types: readonly string[] }
+  | { rule: 'emptyEnum' }
+  /** A keyword of an older draft, such as `id`. */
+  | { rule: 'unsupportedKeyword'; keyword: string }
+  /** A `$dynamicRef` that is not a fragment such as `#name`. */
+  | { rule: 'unsupportedDynamicReference' }
+  | { rule: 'nullableWithoutType' }
+  /** `nullable: false` beside a `type` that includes `null`. */
+  | { rule: 'nullableContradictsType' }
+  /** A limit such as `formatMinimum` in a schema without `format`. */
+  | { rule: 'formatLimitWithoutFormat'; keyword: string }
+  /** A limit such as `formatMinimum` on a format that has no order. */
+  | { rule: 'formatLimitWithoutOrder'; keyword: string; format: string };
+
+export type StrictRule = StrictDetail['rule'];
+
 export interface StrictError {
   kind: StrictErrorKind;
+  /** The same error as data. */
+  detail: StrictDetail;
+  /** The message of the error that Ajv throws. */
   message: string;
   /**
    * Location in the schema of the subschema or keyword the error is about, as
@@ -66,11 +130,13 @@ export interface StrictError {
 export class StrictModeError extends Error implements StrictError {
   override readonly name = 'StrictModeError';
   readonly kind: StrictErrorKind;
+  readonly detail: StrictDetail;
   readonly path: string;
 
-  constructor({ kind, message, path }: StrictError) {
+  constructor({ kind, detail, message, path }: StrictError) {
     super(message);
     this.kind = kind;
+    this.detail = detail;
     this.path = path;
   }
 }
@@ -345,12 +411,13 @@ class Failure {
   constructor(
     readonly kind: StrictErrorKind,
     readonly message: string,
-    readonly path: string
+    readonly path: string,
+    readonly detail: StrictDetail
   ) {}
 
   toError(): StrictError {
-    const { kind, message, path } = this;
-    return { kind, message, path };
+    const { kind, detail, message, path } = this;
+    return { kind, detail, message, path };
   }
 }
 
@@ -366,7 +433,9 @@ function escapeFragment(key: string, pointer: string): string {
   try {
     return encodeURIComponent(key.replace(/~/g, '~0').replace(/\//g, '~1'));
   } catch {
-    throw new Failure('compile', MALFORMED_URI, pointer);
+    throw new Failure('compile', MALFORMED_URI, pointer, {
+      rule: 'malformedUri'
+    });
   }
 }
 
@@ -395,7 +464,8 @@ function compilePattern(pattern: string, flags: string, path: string): RegExp {
     throw new Failure(
       'compile',
       error instanceof Error ? error.message : String(error),
-      path
+      path,
+      { rule: 'invalidPattern', pattern }
     );
   }
 }
@@ -428,7 +498,8 @@ function ambiguous(reference: string, path: string): Failure {
   return new Failure(
     'ref',
     `reference "${reference}" resolves to more than one schema`,
-    path
+    path,
+    { rule: 'ambiguousReference', reference }
   );
 }
 
@@ -463,7 +534,8 @@ function collectIds(
         throw new Failure(
           'compile',
           `invalid anchor "${anchor}"`,
-          `${pointer}/${keyword}`
+          `${pointer}/${keyword}`,
+          { rule: 'invalidAnchor', anchor }
         );
       }
       let anchors = context.anchors.get(own.resourceId);
@@ -513,7 +585,7 @@ function decodePointerPart(part: string): string {
     if (INCOMPLETE_PERCENT_ENCODING.test(part)) {
       throw error;
     }
-    throw new Failure('compile', MALFORMED_URI, '#');
+    throw new Failure('compile', MALFORMED_URI, '#', { rule: 'malformedUri' });
   }
   return decoded.replace(/~1/g, '/').replace(/~0/g, '~');
 }
@@ -608,7 +680,8 @@ function schemaTypes(schema: SchemaObject, location: Location): string[] {
       throw new Failure(
         'compile',
         'type: null contradicts nullable: false',
-        `${location.pointer}/nullable`
+        `${location.pointer}/nullable`,
+        { rule: 'nullableContradictsType' }
       );
     }
     return types;
@@ -617,7 +690,8 @@ function schemaTypes(schema: SchemaObject, location: Location): string[] {
     throw new Failure(
       'compile',
       '"nullable" cannot be used without "type"',
-      `${location.pointer}/nullable`
+      `${location.pointer}/nullable`,
+      { rule: 'nullableWithoutType' }
     );
   }
   return nullable === true ? [...types, 'null'] : types;
@@ -635,11 +709,12 @@ function checkStrictTypes(
   location: Location,
   context: WalkContext
 ): readonly string[] {
-  const fail = (message: string, keyword: string) =>
+  const fail = (message: string, keyword: string, detail: StrictDetail) =>
     new Failure(
       'strictTypes',
       `strict mode: ${message} at "${location.base}${location.path}" (strictTypes)`,
-      `${location.pointer}/${keyword}`
+      `${location.pointer}/${keyword}`,
+      detail
     );
   let dataTypes = location.dataTypes;
   if (types.length > 0) {
@@ -651,7 +726,8 @@ function checkStrictTypes(
         if (!includesType(outer, type)) {
           throw fail(
             `type "${type}" not allowed by context "${outer.join(',')}"`,
-            'type'
+            'type',
+            { rule: 'typeNotAllowed', type, allowed: outer }
           );
         }
       }
@@ -670,7 +746,10 @@ function checkStrictTypes(
     types.length > 1 &&
     !(types.length === 2 && types.includes('null'))
   ) {
-    throw fail('use allowUnionTypes to allow union type keyword', 'type');
+    throw fail('use allowUnionTypes to allow union type keyword', 'type', {
+      rule: 'unionType',
+      types
+    });
   }
   for (const [keyword, keywordTypes] of KEYWORD_DATA_TYPES) {
     if (schema[keyword] === undefined) {
@@ -684,7 +763,8 @@ function checkStrictTypes(
     if (!applies) {
       throw fail(
         `missing type "${keywordTypes.join(',')}" for keyword "${keyword}"`,
-        keyword
+        keyword,
+        { rule: 'missingType', keyword, types: keywordTypes }
       );
     }
   }
@@ -704,7 +784,8 @@ function checkUnknownKeywords(
       throw new Failure(
         'unknownKeyword',
         `strict mode: unknown keyword: "${keyword}"`,
-        `${pointer}/${encodePointer(keyword)}`
+        `${pointer}/${encodePointer(keyword)}`,
+        { rule: 'unknownKeyword', keyword }
       );
     }
   }
@@ -827,25 +908,32 @@ function checkRef(
   const refPath = `${location.pointer}/$ref`;
   const malformedRef = malformedUri(ref);
   if (malformedRef) {
-    throw new Failure('compile', malformedRef, refPath);
+    throw new Failure('compile', malformedRef, refPath, {
+      rule: 'malformedUri'
+    });
   }
   const target = resolveRef(ref, context);
   if (isSchemaObject(target) && target !== context.root) {
     const malformedId =
       typeof target['$id'] === 'string' && malformedUri(target['$id']);
     if (malformedId) {
-      throw new Failure('compile', malformedId, refPath);
+      throw new Failure('compile', malformedId, refPath, {
+        rule: 'malformedUri'
+      });
     }
   }
   if (target === undefined) {
     throw new Failure(
       'ref',
       `can't resolve reference ${ref} from id ${context.resourceId || '#'}`,
-      `${location.pointer}/$ref`
+      `${location.pointer}/$ref`,
+      { rule: 'unresolvedReference', reference: ref }
     );
   }
   if (refCycle(target, context)) {
-    throw new Failure('compile', REF_CYCLE, refPath);
+    throw new Failure('compile', REF_CYCLE, refPath, {
+      rule: 'referenceCycle'
+    });
   }
   const pointer =
     context.pointers.get(target) ??
@@ -857,7 +945,8 @@ function checkRef(
       throw new Failure(
         'unknownKeyword',
         'strict mode: unknown keyword: "0"',
-        pointer
+        pointer,
+        { rule: 'unknownKeyword', keyword: '0' }
       );
     }
     return;
@@ -929,7 +1018,8 @@ function checkUntypedKeywords(
     throw new Failure(
       'compile',
       '"$dynamicRef" only supports hash fragment reference',
-      `${location.pointer}/$dynamicRef`
+      `${location.pointer}/$dynamicRef`,
+      { rule: 'unsupportedDynamicReference' }
     );
   }
   const recursiveAnchor = schema['$recursiveAnchor'];
@@ -937,14 +1027,20 @@ function checkUntypedKeywords(
     throw new Failure(
       'compile',
       '$recursiveAnchor value must be ["boolean"]',
-      `${location.pointer}/$recursiveAnchor`
+      `${location.pointer}/$recursiveAnchor`,
+      {
+        rule: 'keywordValueType',
+        keyword: '$recursiveAnchor',
+        types: ['boolean']
+      }
     );
   }
   if (schema['id'] !== undefined) {
     throw new Failure(
       'compile',
       'NOT SUPPORTED: keyword "id", use "$id" for schema ID',
-      `${location.pointer}/id`
+      `${location.pointer}/id`,
+      { rule: 'unsupportedKeyword', keyword: 'id' }
     );
   }
   checkRef(schema, location, context);
@@ -953,14 +1049,16 @@ function checkUntypedKeywords(
     throw new Failure(
       'compile',
       'nullable value must be ["boolean"]',
-      `${location.pointer}/nullable`
+      `${location.pointer}/nullable`,
+      { rule: 'keywordValueType', keyword: 'nullable', types: ['boolean'] }
     );
   }
   if (Array.isArray(schema['enum']) && schema['enum'].length === 0) {
     throw new Failure(
       'compile',
       'enum must have non-empty array',
-      `${location.pointer}/enum`
+      `${location.pointer}/enum`,
+      { rule: 'emptyEnum' }
     );
   }
   if (schema['not'] !== undefined) {
@@ -996,7 +1094,8 @@ function checkUntypedKeywords(
       throw new Failure(
         'ignoredKeyword',
         'strict mode: "if" without "then" and "else" is ignored',
-        `${location.pointer}/if`
+        `${location.pointer}/if`,
+        { rule: 'ignoredKeyword', keyword: 'if', needs: ['then', 'else'] }
       );
     }
     // `if` only matters beside a `then` or `else` that can fail.
@@ -1016,7 +1115,8 @@ function checkUntypedKeywords(
         throw new Failure(
           'ignoredKeyword',
           `strict mode: "${keyword}" without "if" is ignored`,
-          `${location.pointer}/${keyword}`
+          `${location.pointer}/${keyword}`,
+          { rule: 'ignoredKeyword', keyword, needs: ['if'] }
         );
       }
     }
@@ -1031,7 +1131,8 @@ function checkUntypedKeywords(
       throw new Failure(
         'compile',
         `${keyword} value must be ${JSON.stringify(types)}`,
-        `${location.pointer}/${encodePointer(keyword)}`
+        `${location.pointer}/${encodePointer(keyword)}`,
+        { rule: 'keywordValueType', keyword, types }
       );
     }
   }
@@ -1051,7 +1152,8 @@ function checkFormat(
     throw new Failure(
       'unknownFormat',
       `unknown format "${format}" ignored in schema at path "${location.path}"`,
-      `${location.pointer}/format`
+      `${location.pointer}/format`,
+      { rule: 'unknownFormat', format }
     );
   }
 }
@@ -1070,11 +1172,21 @@ function checkStringKeywords(schema: SchemaObject, location: Location): void {
       throw new Failure(
         'compile',
         `parent schema must have dependencies of ${keyword}: format`,
-        path
+        path,
+        { rule: 'formatLimitWithoutFormat', keyword }
       );
     }
     if (typeof schema[keyword] !== 'string') {
-      throw new Failure('compile', `${keyword} value must be ["string"]`, path);
+      throw new Failure(
+        'compile',
+        `${keyword} value must be ["string"]`,
+        path,
+        {
+          rule: 'keywordValueType',
+          keyword,
+          types: ['string']
+        }
+      );
     }
     // A format from the options has no order: a limit on it has no effect.
     if (
@@ -1085,7 +1197,8 @@ function checkStringKeywords(schema: SchemaObject, location: Location): void {
       throw new Failure(
         'compile',
         `"${keyword}": format "${format}" does not define "compare" function`,
-        path
+        path,
+        { rule: 'formatLimitWithoutOrder', keyword, format }
       );
     }
   }
@@ -1108,7 +1221,8 @@ function checkArrayKeywords(
       throw new Failure(
         'strictTuples',
         `strict mode: "prefixItems" is ${length}-tuple, but minItems or maxItems/items are not specified or different at path "${location.path}"`,
-        `${location.pointer}/prefixItems`
+        `${location.pointer}/prefixItems`,
+        { rule: 'openTuple', length }
       );
     }
     prefixItems.forEach((item, index) =>
@@ -1134,14 +1248,16 @@ function checkArrayKeywords(
       throw new Failure(
         'ignoredKeyword',
         'strict mode: "minContains" == 0 without "maxContains": "contains" keyword ignored',
-        `${location.pointer}/contains`
+        `${location.pointer}/contains`,
+        { rule: 'containsAlwaysValid' }
       );
     }
     if (context.strict && impossible) {
       throw new Failure(
         'strictSchema',
         'strict mode: "minContains" > "maxContains" is always invalid',
-        `${location.pointer}/minContains`
+        `${location.pointer}/minContains`,
+        { rule: 'containsNeverValid' }
       );
     }
     if (!ignored && !impossible) {
@@ -1153,7 +1269,8 @@ function checkArrayKeywords(
         throw new Failure(
           'ignoredKeyword',
           `strict mode: "${keyword}" without "contains" is ignored`,
-          `${location.pointer}/${keyword}`
+          `${location.pointer}/${keyword}`,
+          { rule: 'ignoredKeyword', keyword, needs: ['contains'] }
         );
       }
     }
@@ -1193,7 +1310,8 @@ function checkObjectKeywords(
         throw new Failure(
           'strictRequired',
           `strict mode: required property "${key}" is not defined at "${location.base}${location.path}" (strictRequired)`,
-          `${location.pointer}/required`
+          `${location.pointer}/required`,
+          { rule: 'requiredNotDefined', property: key }
         );
       }
     }
@@ -1273,7 +1391,8 @@ function checkObjectKeywords(
           throw new Failure(
             'strictSchema',
             `strict mode: property ${matching} matches pattern ${pattern} (use allowMatchingProperties)`,
-            patternLocation.pointer
+            patternLocation.pointer,
+            { rule: 'propertyMatchesPattern', property: matching, pattern }
           );
         }
       }
@@ -1582,7 +1701,9 @@ function metaSchemaFailure(schema: unknown): Failure | null {
     errors.find(({ keyword }) => !WRAPPER_KEYWORDS.has(keyword)) ??
     errors[errors.length - 1];
   if (!found) {
-    return new Failure('schema', 'schema is invalid', '#');
+    return new Failure('schema', 'schema is invalid', '#', {
+      rule: 'metaSchema'
+    });
   }
   const unit: OutputUnit = {
     ...found,
@@ -1594,7 +1715,8 @@ function metaSchemaFailure(schema: unknown): Failure | null {
   return new Failure(
     'schema',
     `schema is invalid: data${dataPath} ${metaMessage(unit, schema)}`,
-    unit.instanceLocation
+    unit.instanceLocation,
+    { rule: 'metaSchema' }
   );
 }
 
@@ -1602,13 +1724,18 @@ function metaSchemaFailure(schema: unknown): Failure | null {
 function checkDeclaredMetaSchema(root: SchemaObject): void {
   const metaId = root['$schema'];
   if (metaId !== undefined && typeof metaId !== 'string') {
-    throw new Failure('schema', '$schema must be a string', '#/$schema');
+    throw new Failure('schema', '$schema must be a string', '#/$schema', {
+      rule: 'keywordValueType',
+      keyword: '$schema',
+      types: ['string']
+    });
   }
   if (metaId !== undefined && metaId.replace(/#$/, '') !== META_SCHEMA_ID) {
     throw new Failure(
       'schema',
       `no schema with key or ref "${metaId}"`,
-      '#/$schema'
+      '#/$schema',
+      { rule: 'unknownMetaSchema', metaSchema: metaId }
     );
   }
 }
@@ -1618,7 +1745,9 @@ function check(schema: unknown, options: StrictOptions, strict: boolean): void {
     return;
   }
   if (typeof schema !== 'object' || schema === null) {
-    throw new Failure('schema', 'schema must be object or boolean', '#');
+    throw new Failure('schema', 'schema must be object or boolean', '#', {
+      rule: 'notASchema'
+    });
   }
   const root = schema as SchemaObject;
   const rootId =
@@ -1648,7 +1777,8 @@ function check(schema: unknown, options: StrictOptions, strict: boolean): void {
       throw new Failure(
         'ref',
         `schema with key or id "${rootId}" already exists`,
-        '#/$id'
+        '#/$id',
+        { rule: 'duplicateId', id: rootId }
       );
     }
     checkDeclaredMetaSchema(root);

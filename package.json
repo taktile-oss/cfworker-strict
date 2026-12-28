@@ -1,6 +1,6 @@
 {
   "name": "cfworker-strict",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Ajv strict mode schema checks for @cfworker/json-schema, without code generation.",
   "keywords": [
     "json-schema",
