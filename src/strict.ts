@@ -1,5 +1,8 @@
 import {
   dereference,
+  ignoredKeyword,
+  schemaArrayKeyword,
+  schemaMapKeyword,
   validate,
   Validator,
   type OutputUnit,
@@ -638,60 +641,14 @@ function resolvePointer(
   return node;
 }
 
-// The keywords under which `@cfworker/json-schema` looks for schemas. The
-// value of any other keyword is a schema to it when it is an object or a
-// boolean, except for the keywords in VALUE_KEYWORDS.
-const SCHEMA_LIST_KEYWORDS = new Set([
-  'prefixItems',
-  'items',
-  'allOf',
-  'anyOf',
-  'oneOf'
-]);
-const SCHEMA_MAP_KEYWORDS = new Set([
-  '$defs',
-  'definitions',
-  'properties',
-  'patternProperties',
-  'dependentSchemas'
-]);
-const VALUE_KEYWORDS = new Set([
-  'id',
-  '$id',
-  '$ref',
-  '$schema',
-  '$anchor',
-  '$dynamicRef',
-  '$dynamicAnchor',
-  '$vocabulary',
-  '$comment',
-  'default',
-  'enum',
-  'const',
-  'required',
-  'dependentRequired',
-  'type',
-  'maximum',
-  'minimum',
-  'exclusiveMaximum',
-  'exclusiveMinimum',
-  'multipleOf',
-  'maxLength',
-  'minLength',
-  'pattern',
-  'format',
-  'maxItems',
-  'minItems',
-  'uniqueItems',
-  'maxProperties',
-  'minProperties'
-]);
-
 /**
  * Whether a JSON Pointer leads to a place where the library finds a schema.
  * Ajv resolves a pointer to any value. The JSON Schema specification leaves
  * a reference to a value that is not known to be a schema undefined, and the
  * library throws for it when it validates.
+ *
+ * The walk is the one of the library's `dereference`, with the library's own
+ * keyword lists, so the answer follows the installed version.
  */
 function pointsToSchema(resource: unknown, pointer: string): boolean {
   const parts =
@@ -701,14 +658,14 @@ function pointsToSchema(resource: unknown, pointer: string): boolean {
     const key = parts[index]!;
     if (
       !isSchemaObject(node) ||
-      VALUE_KEYWORDS.has(key) ||
+      ignoredKeyword[key] ||
       !Object.hasOwn(node, key)
     ) {
       return false;
     }
     const value = node[key];
     const isList = Array.isArray(value);
-    if (isList ? SCHEMA_LIST_KEYWORDS.has(key) : SCHEMA_MAP_KEYWORDS.has(key)) {
+    if (isList ? schemaArrayKeyword[key] : schemaMapKeyword[key]) {
       // The list or the map is not a schema itself.
       index++;
       const member = parts[index];

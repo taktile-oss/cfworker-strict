@@ -170,8 +170,9 @@ So the three checks give this error, with `detail.rule` `nonSchemaReference`:
 reference #/examples/0 does not point to a schema
 ```
 
-The rule follows what the library can resolve. Each step of the pointer
-must go through one of these:
+The rule follows what the library can resolve. It reads the keyword lists
+that the library exports, so it follows the installed version. Each step of
+the pointer must go through one of these:
 
 - a list of schemas (`prefixItems`, `allOf`, `anyOf`, `oneOf`), and then an
   index;
