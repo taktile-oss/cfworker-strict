@@ -9,6 +9,8 @@ Security Policy has no `'unsafe-eval'` cannot run that.
 validates without code generation, but it accepts every schema: it has no
 strict mode. This package adds the schema checks of Ajv's strict mode on top
 of it, so an application can leave Ajv and still refuse the same schemas.
+It refuses a few schemas that Ajv accepts: see
+[Where it differs from Ajv](#where-it-differs-from-ajv).
 
 It checks schemas only. To validate a value against a schema, use `Validator`
 of `@cfworker/json-schema`.
@@ -99,6 +101,7 @@ so a `switch` over it can be checked for completeness by TypeScript.
 | `containsNeverValid`          | `strictSchema`        |                       |
 | `propertyMatchesPattern`      | `strictSchema`        | `property`, `pattern` |
 | `unresolvedReference`         | `ref`                 | `reference`           |
+| `nonSchemaReference`          | `ref`                 | `reference`           |
 | `ambiguousReference`          | `ref`                 | `reference`           |
 | `duplicateId`                 | `ref`                 | `id`                  |
 | `referenceCycle`              | `compile`             |                       |
@@ -126,19 +129,94 @@ names a rule of the right kind.
   (`strictTypes`, `strictTuples`, `strictRequired` and the others) are all on,
   and `allowMatchingProperties` is off.
 
+## Where it differs from Ajv
+
+The package refuses one kind of schema that Ajv accepts.
+
+**A `$ref` with a JSON Pointer to a place that does not hold a schema.** Ajv
+resolves a JSON Pointer to any value in the schema document and compiles
+that value as a schema. So it accepts all of these:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "a": { "$ref": "#/examples/0" },
+    "b": { "$ref": "#/$defs/kinds/enum/0" },
+    "c": { "$ref": "#/$defs/kinds/const" },
+    "d": { "$ref": "#/default" }
+  },
+  "examples": [{ "type": "string" }],
+  "default": { "type": "string" },
+  "$defs": {
+    "kinds": { "enum": [{ "type": "string" }], "const": { "type": "string" } }
+  }
+}
+```
+
+The value of `examples`, `enum`, `const` or `default` is data, not a schema.
+The JSON Schema specification leaves such a reference undefined, in draft
+2020-12 (section 9.4.2) and in the text of the coming stable version:
+[References to Possible Non-Schemas](https://github.com/json-schema-org/json-schema-spec/blob/aa9b2d32fc1a346fd20a2bb642408b9cc384dc81/specs/jsonschema-core.md?plain=1#L1389-L1400).
+`@cfworker/json-schema` does not resolve it, and its maintainer decided to
+keep it so in
+[cfworker/cfworker#386](https://github.com/cfworker/cfworker/pull/386):
+`validate` throws `Unresolved $ref`. A check that accepted the schema would
+let an error through to the first validation.
+
+So the three checks give this error, with `detail.rule` `nonSchemaReference`:
+
+```
+reference #/examples/0 does not point to a schema
+```
+
+The rule follows what the library can resolve. Each step of the pointer
+must go through one of these:
+
+- a list of schemas (`prefixItems`, `allOf`, `anyOf`, `oneOf`), and then an
+  index;
+- a map of schemas (`$defs`, `definitions`, `properties`,
+  `patternProperties`, `dependentSchemas`), and then a name;
+- any other keyword whose value is an object or a boolean, except the
+  keywords that hold a plain value (`const`, `default`, `enum`, `type`,
+  `required`, `pattern` and the like).
+
+The list or the map itself is not a schema, so `#/$defs` and `#/allOf` are
+refused. So is `#/` at the root, which Ajv reads as the root.
+
+The error is reported last. A schema that Ajv refuses gets the error that
+Ajv gives, also when it holds such a reference.
+
+`test/strict/differences.ts` lists the fixture schemas with this difference.
+For each of them the tests check that Ajv still accepts the schema and that
+this package refuses it. Another test validates values against every fixture
+schema that the strict check accepts, and expects that the library resolves
+every reference.
+
+Two more cases are not differences of the checks, but they matter when you
+validate afterwards:
+
+- `checkSchema` follows Ajv without strict mode, which ignores `if` when the
+  schema has neither `then` nor `else`, and so ignores a reference inside it
+  that does not resolve. `@cfworker/json-schema` evaluates the `if` and
+  throws. `checkSchemaStrict` refuses such a schema.
+- `@cfworker/json-schema` before 4.2.0 does not know `$dynamicAnchor`, so it
+  throws for a `$ref` to one.
+
 ## How it stays compatible with Ajv
 
 Ajv is a development dependency of this repository and nothing more. It is
 not part of the built package.
 
-- `test/strict/cases.mjs` holds 441 schemas. Each one runs with three sets of
+- `test/strict/cases.mjs` holds 446 schemas. Each one runs with three sets of
   options.
 - `npm run fixtures` runs every one of them through Ajv 8.20.0 with
   ajv-formats 3.0.1 and writes what Ajv says to `test/strict/fixtures.json`:
   compiled with strict mode, compiled without it, and checked against the
   meta-schema alone.
 - `npm test` compares the three checks with that record: the same schemas
-  pass, and a schema that fails gives the same message.
+  pass, and a schema that fails gives the same message. The schemas of
+  `test/strict/differences.ts` are the exception.
 - CI records the fixtures again on every pull request and fails if the file
   in the repository is different.
 - The `ajv-latest` workflow runs every week. It records the fixtures with the

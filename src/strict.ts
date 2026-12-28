@@ -85,6 +85,12 @@ export type StrictDetail =
   /** A name in `properties` that a pattern of `patternProperties` matches. */
   | { rule: 'propertyMatchesPattern'; property: string; pattern: string }
   | { rule: 'unresolvedReference'; reference: string }
+  /**
+   * A reference with a JSON Pointer to a place that does not hold a schema,
+   * such as a value of `examples`, `enum`, `const` or `default`. Ajv follows
+   * such a reference. `@cfworker/json-schema` does not.
+   */
+  | { rule: 'nonSchemaReference'; reference: string }
   /** A reference, or an `$id`, that more than one schema answers to. */
   | { rule: 'ambiguousReference'; reference: string }
   /** The `$id` of the root schema is used again inside it. */
@@ -167,6 +173,8 @@ interface WalkContext extends ResourceScope {
   pointers: Map<unknown, string>;
   /** Schemas already checked as the target of a reference. */
   compiled: Set<unknown>;
+  /** The first reference that Ajv follows and the library cannot resolve. */
+  nonSchemaReference?: Failure;
 }
 
 interface Location {
@@ -630,17 +638,126 @@ function resolvePointer(
   return node;
 }
 
-function resolveRef(ref: string, context: WalkContext): unknown {
+// The keywords under which `@cfworker/json-schema` looks for schemas. The
+// value of any other keyword is a schema to it when it is an object or a
+// boolean, except for the keywords in VALUE_KEYWORDS.
+const SCHEMA_LIST_KEYWORDS = new Set([
+  'prefixItems',
+  'items',
+  'allOf',
+  'anyOf',
+  'oneOf'
+]);
+const SCHEMA_MAP_KEYWORDS = new Set([
+  '$defs',
+  'definitions',
+  'properties',
+  'patternProperties',
+  'dependentSchemas'
+]);
+const VALUE_KEYWORDS = new Set([
+  'id',
+  '$id',
+  '$ref',
+  '$schema',
+  '$anchor',
+  '$dynamicRef',
+  '$dynamicAnchor',
+  '$vocabulary',
+  '$comment',
+  'default',
+  'enum',
+  'const',
+  'required',
+  'dependentRequired',
+  'type',
+  'maximum',
+  'minimum',
+  'exclusiveMaximum',
+  'exclusiveMinimum',
+  'multipleOf',
+  'maxLength',
+  'minLength',
+  'pattern',
+  'format',
+  'maxItems',
+  'minItems',
+  'uniqueItems',
+  'maxProperties',
+  'minProperties'
+]);
+
+/**
+ * Whether a JSON Pointer leads to a place where the library finds a schema.
+ * Ajv resolves a pointer to any value. The JSON Schema specification leaves
+ * a reference to a value that is not known to be a schema undefined, and the
+ * library throws for it when it validates.
+ */
+function pointsToSchema(resource: unknown, pointer: string): boolean {
+  const parts =
+    pointer === '' ? [] : pointer.slice(1).split('/').map(decodePointerPart);
+  let node = resource;
+  for (let index = 0; index < parts.length; index++) {
+    const key = parts[index]!;
+    if (
+      !isSchemaObject(node) ||
+      VALUE_KEYWORDS.has(key) ||
+      !Object.hasOwn(node, key)
+    ) {
+      return false;
+    }
+    const value = node[key];
+    const isList = Array.isArray(value);
+    if (isList ? SCHEMA_LIST_KEYWORDS.has(key) : SCHEMA_MAP_KEYWORDS.has(key)) {
+      // The list or the map is not a schema itself.
+      index++;
+      const member = parts[index];
+      if (
+        member === undefined ||
+        typeof value !== 'object' ||
+        value === null ||
+        !Object.hasOwn(value, member)
+      ) {
+        return false;
+      }
+      node = (value as SchemaObject)[member];
+    } else if (isList) {
+      return false;
+    } else {
+      node = value;
+    }
+  }
+  return isSchemaObject(node) || typeof node === 'boolean';
+}
+
+interface RefParts {
+  /** The schema resource that the reference names, if the schema holds it. */
+  resource: unknown;
+  isRoot: boolean;
+  resourceId: string;
+  fragment: string;
+}
+
+function splitRef(ref: string, context: WalkContext): RefParts {
   const hashIndex = ref.indexOf('#');
   const base = hashIndex === -1 ? ref : ref.slice(0, hashIndex);
   const fragment = hashIndex === -1 ? '' : ref.slice(hashIndex + 1);
   const resourceId = resolveId(base, context.resourceId);
   const isRoot = resourceId === resolveId('', context.rootId);
   const resource = isRoot ? context.root : context.ids.get(resourceId);
+  return { resource, isRoot, resourceId, fragment };
+}
+
+function isPointer(fragment: string): boolean {
+  return fragment === '' || fragment.startsWith('/');
+}
+
+function resolveRef(ref: string, context: WalkContext): unknown {
+  const { resource, isRoot, resourceId, fragment } = splitRef(ref, context);
   if (resource === undefined) {
     return undefined;
   }
-  if (fragment === '' || fragment.startsWith('/')) {
+  if (isPointer(fragment)) {
     try {
       return resolvePointer(resource, fragment);
     } catch (error) {
@@ -902,10 +1019,28 @@ function checkRef(
   if (typeof ref !== 'string') {
     return;
   }
-  if ((ref === '#' || ref === '#/') && context.resourceId === context.rootId) {
+  const refPath = `${location.pointer}/$ref`;
+  const { resource, fragment } = splitRef(ref, context);
+  // Ajv reads "#/" at the root as the root. As a JSON Pointer it names the
+  // property with the empty name.
+  const ajvRoot =
+    (ref === '#' || ref === '#/') && context.resourceId === context.rootId;
+  if (
+    context.nonSchemaReference === undefined &&
+    isPointer(fragment) &&
+    (ajvRoot || resolveRef(ref, context) !== undefined) &&
+    !pointsToSchema(resource, fragment)
+  ) {
+    context.nonSchemaReference = new Failure(
+      'ref',
+      `reference ${ref} does not point to a schema`,
+      refPath,
+      { rule: 'nonSchemaReference', reference: ref }
+    );
+  }
+  if (ajvRoot) {
     return;
   }
-  const refPath = `${location.pointer}/$ref`;
   const malformedRef = malformedUri(ref);
   if (malformedRef) {
     throw new Failure('compile', malformedRef, refPath, {
@@ -1798,6 +1933,11 @@ function check(schema: unknown, options: StrictOptions, strict: boolean): void {
     },
     context
   );
+  // Ajv accepts the schema. This error is reported last, so that a schema
+  // that Ajv refuses gets the error that Ajv gives.
+  if (context.nonSchemaReference) {
+    throw context.nonSchemaReference;
+  }
 }
 
 function run(

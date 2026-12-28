@@ -7461,6 +7461,86 @@
       "expectedMetaSchema": { "valid": true }
     },
     {
+      "name": "$ref into enum that holds a schema",
+      "schema": {
+        "type": "object",
+        "properties": { "a": { "$ref": "#/$defs/e/enum/0" } },
+        "$defs": { "e": { "enum": [{ "type": "string" }] } }
+      },
+      "expected": [{ "valid": true }, { "valid": true }, { "valid": true }],
+      "expectedNonStrict": [
+        { "valid": true },
+        { "valid": true },
+        { "valid": true }
+      ],
+      "expectedMetaSchema": { "valid": true }
+    },
+    {
+      "name": "$ref into const that holds a schema",
+      "schema": {
+        "type": "object",
+        "properties": { "a": { "$ref": "#/$defs/e/const" } },
+        "$defs": { "e": { "const": { "type": "string" } } }
+      },
+      "expected": [{ "valid": true }, { "valid": true }, { "valid": true }],
+      "expectedNonStrict": [
+        { "valid": true },
+        { "valid": true },
+        { "valid": true }
+      ],
+      "expectedMetaSchema": { "valid": true }
+    },
+    {
+      "name": "$ref into default",
+      "schema": {
+        "type": "object",
+        "properties": { "a": { "$ref": "#/default" } },
+        "default": { "type": "string" }
+      },
+      "expected": [{ "valid": true }, { "valid": true }, { "valid": true }],
+      "expectedNonStrict": [
+        { "valid": true },
+        { "valid": true },
+        { "valid": true }
+      ],
+      "expectedMetaSchema": { "valid": true }
+    },
+    {
+      "name": "$ref to an empty $defs",
+      "schema": {
+        "type": "object",
+        "properties": { "a": { "$ref": "#/$defs" } },
+        "$defs": {}
+      },
+      "expected": [{ "valid": true }, { "valid": true }, { "valid": true }],
+      "expectedNonStrict": [
+        { "valid": true },
+        { "valid": true },
+        { "valid": true }
+      ],
+      "expectedMetaSchema": { "valid": true }
+    },
+    {
+      "name": "$ref into examples from a schema with its own $id",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "$id": "https://example.com/a",
+            "examples": [{ "type": "string" }],
+            "not": { "$ref": "#/examples/0" }
+          }
+        }
+      },
+      "expected": [{ "valid": true }, { "valid": true }, { "valid": true }],
+      "expectedNonStrict": [
+        { "valid": true },
+        { "valid": true },
+        { "valid": true }
+      ],
+      "expectedMetaSchema": { "valid": true }
+    },
+    {
       "name": "$ref to an $id inside const",
       "schema": {
         "type": "object",

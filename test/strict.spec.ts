@@ -14,6 +14,11 @@ import {
   type StrictErrorKind,
   type StrictRule
 } from '../src/index.js';
+import {
+  expectedHere,
+  nonSchemaReferenceMessage,
+  nonSchemaReferences
+} from './strict/differences.js';
 import fixtures from './strict/fixtures.json' with { type: 'json' };
 
 interface Verdict {
@@ -42,7 +47,10 @@ describe('checkSchema', () => {
     variants.forEach(({ name: variant, options }, index) => {
       describe(variant, () => {
         for (const { name, schema, expectedNonStrict } of cases) {
-          const { valid, message } = expectedNonStrict[index]!;
+          const { valid, message } = expectedHere(
+            name,
+            expectedNonStrict[index]!
+          );
           it(name, () => {
             const error = checkSchema(schema, options);
             if (valid) {
@@ -242,7 +250,7 @@ describe('checkSchemaStrict', () => {
     variants.forEach(({ name: variant, options }, index) => {
       describe(variant, () => {
         for (const { name, schema, expected } of cases) {
-          const { valid, message } = expected[index]!;
+          const { valid, message } = expectedHere(name, expected[index]!);
           it(name, () => {
             const error = checkSchemaStrict(schema, options);
             if (valid) {
@@ -731,6 +739,15 @@ describe('detail', () => {
       schema: { type: 'string', formatMinimum: '2020-01-01' },
       detail: { rule: 'formatLimitWithoutFormat', keyword: 'formatMinimum' }
     },
+    nonSchemaReference: {
+      kinds: ['ref'],
+      schema: {
+        type: 'object',
+        properties: { a: { $ref: '#/examples/0' } },
+        examples: [{ type: 'string' }]
+      },
+      detail: { rule: 'nonSchemaReference', reference: '#/examples/0' }
+    },
     formatLimitWithoutOrder: {
       kinds: ['compile'],
       schema: { type: 'string', format: 'email', formatMinimum: 'a' },
@@ -785,5 +802,126 @@ describe('detail', () => {
       }
     }
     expect([...reached].sort()).to.deep.equal(Object.keys(rules).sort());
+  });
+});
+
+describe('differences from Ajv', () => {
+  // Values that reach every `$ref` of the cases below.
+  const instances = [
+    { a: 'x' },
+    { a: 1 },
+    { a: {} },
+    { a: [] },
+    {},
+    [],
+    ['x'],
+    'x',
+    1,
+    null
+  ];
+  const byName = new Map(cases.map(c => [c.name, c]));
+
+  describe('a reference to a place that does not hold a schema', () => {
+    for (const [name, reference] of Object.entries(nonSchemaReferences)) {
+      it(name, () => {
+        const { schema, expected, expectedNonStrict } = byName.get(name)!;
+        // Ajv still accepts the schema. If this fails, Ajv has changed and
+        // the case is no longer a difference.
+        expect(expectedNonStrict.map(v => v.valid)).to.deep.equal([
+          true,
+          true,
+          true
+        ]);
+        const error = {
+          kind: 'ref',
+          detail: { rule: 'nonSchemaReference', reference },
+          message: nonSchemaReferenceMessage(reference)
+        };
+        expect(checkSchema(schema)).to.deep.include(error);
+        if (expected[0]!.valid) {
+          expect(checkSchemaStrict(schema)).to.deep.include(error);
+          expect(() => new StrictValidator(schema as Schema)).to.throw(
+            StrictModeError,
+            error.message
+          );
+        } else {
+          // Ajv refuses the schema in strict mode, and its error is kept.
+          expect(checkSchemaStrict(schema)?.message).to.equal(
+            expected[0]!.message
+          );
+        }
+      });
+    }
+
+    it('gives the place of the reference', () => {
+      expect(
+        checkSchemaStrict({
+          type: 'object',
+          properties: { a: { $ref: '#/examples/0' } },
+          examples: [{ type: 'string' }]
+        })?.path
+      ).to.equal('#/properties/a/$ref');
+    });
+
+    it('keeps the error that Ajv gives for another problem', () => {
+      expect(
+        checkSchemaStrict({
+          type: 'object',
+          properties: { a: { $ref: '#/examples/0' }, b: { tpye: 'string' } },
+          examples: [{ type: 'string' }]
+        })?.detail
+      ).to.deep.equal({ rule: 'unknownKeyword', keyword: 'tpye' });
+    });
+
+    it('accepts a reference to a place that holds a schema', () => {
+      const places = [
+        '#',
+        '#/$defs/a',
+        '#/properties/b',
+        '#/properties/b/items',
+        '#/allOf/0',
+        '#/hidden'
+      ];
+      for (const $ref of places) {
+        const schema = {
+          type: 'object',
+          properties: {
+            a: { $ref },
+            b: { type: 'array', items: { type: 'string' } }
+          },
+          allOf: [{ type: 'object' }],
+          hidden: { type: 'string' },
+          $defs: { a: { type: 'string' } }
+        };
+        expect(
+          checkSchemaStrict(schema, { keywords: { hidden: true } }),
+          $ref
+        ).to.equal(null);
+        expect(checkSchema(schema), $ref).to.equal(null);
+      }
+    });
+  });
+
+  it('leaves no accepted reference that the library cannot resolve', () => {
+    // A release before 4.2.0 does not know `$dynamicAnchor`.
+    const libraryGaps = ['$ref to a $dynamicAnchor'];
+    const unresolved: string[] = [];
+    for (const { name, schema } of cases) {
+      if (checkSchemaStrict(schema) !== null || libraryGaps.includes(name)) {
+        continue;
+      }
+      for (const instance of instances) {
+        try {
+          new Validator(structuredClone(schema) as Schema, '2020-12').validate(
+            instance
+          );
+        } catch (error) {
+          if (String((error as Error).message).startsWith('Unresolved $ref')) {
+            unresolved.push(name);
+          }
+        }
+      }
+    }
+    expect([...new Set(unresolved)]).to.deep.equal([]);
   });
 });
